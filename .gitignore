@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.tools/
+.verify-build/
+release/
+**/appsettings.json
+**/appsettings.Development.json
+*.db
+*.sqlite
+*.sqlite3
+logs/

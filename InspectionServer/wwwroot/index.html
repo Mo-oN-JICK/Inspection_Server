@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>InspectionServer</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark"></span><strong>InspectionServer</strong><span>수신 현황</span></div>
+    <div class="connection">
+      <label for="api-key">API Key</label>
+      <input id="api-key" type="password" autocomplete="off" placeholder="Server API Key 입력">
+      <button id="connect" type="button">연결</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="overview" aria-labelledby="overview-title">
+      <div>
+        <p class="eyebrow">최근 24시간</p>
+        <h1 id="overview-title">설비 수신 현황</h1>
+      </div>
+      <div class="actions">
+        <span id="updated" aria-live="polite">API Key를 입력하세요</span>
+        <button id="refresh" type="button" disabled>새로고침</button>
+      </div>
+    </section>
+
+    <section class="metrics" aria-label="집계">
+      <article><span>Hourly reports</span><strong id="hourly-count">-</strong></article>
+      <article><span>Model changes</span><strong id="model-count">-</strong></article>
+      <article><span>Snapshots</span><strong id="snapshot-count">-</strong></article>
+      <article class="warning"><span>Unregistered</span><strong id="unregistered-count">-</strong></article>
+    </section>
+
+    <section class="events" aria-labelledby="events-title">
+      <div class="section-title"><h2 id="events-title">최근 수신</h2><span id="event-count"></span></div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>수신 시각</th><th>설비</th><th>종류</th><th>등록</th><th>모델</th><th>Class count</th><th>Cluster</th></tr></thead>
+          <tbody id="events-body"><tr><td colspan="7" class="empty">연결 후 수신 데이터를 표시합니다.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
