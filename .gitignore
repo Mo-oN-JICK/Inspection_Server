@@ -9,3 +9,15 @@ release/
 *.sqlite
 *.sqlite3
 logs/
+
+# Python (WebDashboard)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+instance/
+uploads/
+exports/
+backups/
+*.log

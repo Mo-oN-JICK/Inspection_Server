@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>생산·품질 데이터 대시보드</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+</head>
+<body class="dark">
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-main">
+        <div class="topbar-navrow">
+          <button class="app-brand app-brand-button" type="button" data-view="main">생산·품질 현황 <span class="brand-company">SEC</span></button>
+          <details class="filter-menu type-filter-menu" data-filter="type">
+            <summary aria-label="Type 체크박스 열기"><span class="filter-caret" aria-hidden="true"></span><b id="typeCount">All</b></summary>
+            <div id="typeOptions" class="menu-options type-options" aria-label="Type 선택"></div>
+          </details>
+          <nav class="top-tabs" aria-label="주 메뉴">
+            <button data-view="dashboard">종합 대시보드</button>
+            <button data-view="browse">데이터 조회</button>
+            <button data-view="inspection">검사 이력</button>
+            {% if current_user.role == "admin" %}
+            <button data-view="entry">데이터 입력</button>
+            <button data-view="processes">공정 관리</button>
+            <button data-view="users">사용자 관리</button>
+            <button data-view="audit">변경 이력</button>
+            <button data-view="settings">설정</button>
+            {% endif %}
+          </nav>
+        </div>
+        <div class="page-intro">
+          <p class="eyebrow" id="pageEyebrow">Main</p>
+          <div class="title-row"><h2 id="pageTitle">생산·품질 현황</h2><div id="alertButtons" class="alert-buttons"><button id="noticeButton" class="ghost" type="button" disabled>알림 0</button><button id="warningButton" class="ghost" type="button" disabled>경고 0</button></div></div>
+        </div>
+      </div>
+      <div class="topmeta">
+        <span>최종 기준일 <b>{{ last_date }}</b></span>
+        <span>마지막 업데이트 <b>{{ last_update }}</b></span>
+        <span>{{ current_user.name }} ({{ "관리자" if current_user.role == "admin" else "조회자" }})</span>
+        <button id="themeToggle" class="ghost">밝은 모드</button>
+        <a class="button ghost" href="{{ url_for('main.logout') }}">로그아웃</a>
+      </div>
+    </header>
+    <aside class="process-sidebar" aria-label="공정 리스트">
+      <div class="sidebar-toggle-row"><button id="sidebarToggle" class="sidebar-toggle" type="button" aria-label="공정 선택 접기" aria-expanded="true" title="공정 선택 접기">‹</button></div>
+      <div id="processTree" class="process-tree"></div>
+    </aside>
+    <main>
+      <section class="filters compact-filters" aria-label="공통 필터">
+        <input type="date" id="start" hidden aria-label="조회 시작일">
+        <input type="date" id="end" hidden aria-label="조회 종료일">
+        <select id="quickRange" aria-label="빠른 기간">
+          <option value="custom">사용자 지정</option>
+          <option value="today">Today</option>
+          <option value="7" selected>1주</option>
+          <option value="14">2주</option>
+          <option value="21">3주</option>
+          <option value="28">4주</option>
+        </select>
+        <div id="hiddenProcessFilters" hidden><div id="productOptions"></div><div id="lineOptions"></div><div id="processOptions"></div><span id="productCount"></span><span id="lineCount"></span><span id="processCount"></span></div>
+        <details class="filter-menu metric-filter-menu" data-filter="metric">
+          <summary>그래프 항목 <b id="metricCount">3개</b></summary>
+          <div id="metricFilter" class="menu-options metric-options" aria-label="그래프 구분">
+            <label class="check-option"><input type="checkbox" value="totalCount">총체결</label>
+            <label class="check-option"><input type="checkbox" value="ngCount" checked>NG</label>
+            <label class="check-option"><input type="checkbox" value="ngRate">NG%</label>
+            <label class="check-option"><input type="checkbox" value="etcCount" checked>분류실패</label>
+            <label class="check-option"><input type="checkbox" value="etcRate">분류실패%</label>
+            <label class="check-option"><input type="checkbox" value="ngEtcStack" checked>NG+분류실패</label>
+            <label class="check-option"><input type="checkbox" value="clusterCount">Cluster</label>
+          </div>
+        </details>
+        <button id="resetFilters" class="ghost">초기화</button>
+      </section>
+
+      <section id="view-main" class="view active">
+        <div class="main-view-head">
+          <div><h3 id="mainBoardTitle">전체 공정 현황</h3></div>
+          <p id="mainBoardMeta" class="muted"></p>
+        </div>
+        <section id="mainStatusBoard" class="main-status-board" aria-label="제품별 공정 현황"></section>
+      </section>
+
+      <section id="view-dashboard" class="view dashboard-view">
+        <header class="dashboard-summary-head">
+          <h3 id="dashboardSummaryTitle">가동 공정 Summary</h3>
+          <div class="dashboard-context">
+            <div id="dashboardScope" class="dashboard-scope" aria-label="선택된 Product와 Line"></div>
+            <details class="filter-menu date-range-menu" data-filter="dateRange">
+              <summary>기간 <b id="dateRangeLabel">선택</b><span class="calendar-icon" aria-hidden="true"></span></summary>
+              <div class="menu-options date-picker" id="dateRangePicker"></div>
+            </details>
+          </div>
+        </header>
+        <section id="processDetailBoard" class="process-detail-board hidden" aria-label="선택 공정 검사 결과">
+          <div class="process-detail-main">
+            <div class="process-detail-chart"><h4 id="processDailyTitle"></h4><div class="chart-box process-daily-chart"><canvas id="processDailyChart"></canvas></div></div>
+            <div class="process-detail-chart"><h4 id="processHourlyTitle"></h4><div class="chart-box process-hourly-chart"><canvas id="processHourlyChart"></canvas></div></div>
+          </div>
+          <aside class="process-detail-side">
+            <article class="side-panel"><h4>설비 상태</h4><ul id="equipmentStatus" class="equipment-list"></ul></article>
+            <article class="side-panel">
+              <div class="side-panel-head"><h4>NG 유형 Top 5</h4><div id="ngTypeScope" class="scope-tabs"><button type="button" class="ghost active" data-scope="period">설정기간</button><button type="button" class="ghost" data-scope="day">일별</button><button type="button" class="ghost" data-scope="hour">시간별</button></div></div>
+              <p id="ngTypeScopeLabel" class="muted small"></p>
+              <div id="ngTypeTop" class="ng-type-list"></div>
+              <button id="ngTypeBrowse" type="button" class="ghost side-panel-action">상세 데이터 조회</button>
+            </article>
+          </aside>
+        </section>
+        <section id="processTrendCards" class="process-trend-grid" aria-label="공정별 추이"></section>
+        <div class="dashboard-legacy hidden">
+        <article class="panel hero-panel">
+          <div class="panel-head">
+            <h3 id="trendTitle">날짜별 추이 그래프</h3>
+            <div class="panel-actions">
+              <label id="trendPercentToggleWrap" class="filter-toggle hidden"><input id="trendPercentToggle" type="checkbox">%로 보기</label>
+              <button id="exportXlsxMain" class="ghost">Excel 내보내기</button>
+              <button id="saveTrendPng" class="ghost">PNG 저장</button>
+            </div>
+          </div>
+          <div class="chart-box trend-box"><canvas id="trendChart"></canvas></div>
+        </article>
+        <article id="processNgEtcPanel" class="panel">
+          <div class="panel-head"><h3 id="processNgEtcTitle">선택 범위 공정별 NG/분류실패</h3><label class="filter-toggle"><input id="processComparePercent" type="checkbox">%로 보기</label></div>
+          <div class="chart-box process-ng-etc-box"><canvas id="processNgEtcChart"></canvas></div>
+        </article>
+        <div class="table-wrap main-table-wrap main-data"><table id="dailyMainTable"></table></div>
+        </div>
+      </section>
+
+      <section id="view-inspection" class="view inspection-view">
+        <div class="inspection-grid">
+          <div class="inspection-col">
+            <article class="panel inspection-card">
+              <div class="panel-head"><h3>종합 판정</h3><span id="inspectionScope" class="muted small"></span></div>
+              <div class="donut-wrap"><canvas id="inspectionDonut"></canvas><div id="inspectionDonutCenter" class="donut-center"></div></div>
+              <ul id="inspectionLegend" class="inspection-legend"></ul>
+            </article>
+            <article class="panel inspection-card">
+              <div class="panel-head"><h3>모델별 이력</h3><button id="inspectionModelReset" class="ghost" type="button">필터 해제</button></div>
+              <div class="table-wrap"><table id="inspectionModelTable"></table></div>
+            </article>
+            <article class="panel inspection-card">
+              <div class="panel-head"><h3>시간대별 검사</h3></div>
+              <div class="chart-box inspection-hourly-chart"><canvas id="inspectionHourlyChart"></canvas></div>
+            </article>
+          </div>
+          <div class="inspection-col">
+            <article class="panel inspection-card inspection-list-card">
+              <div class="panel-head"><h3>상세 이력</h3><span id="inspectionCount" class="muted small"></span></div>
+              <div class="table-wrap inspection-list"><table id="inspectionRecordTable"></table></div>
+            </article>
+          </div>
+          <div class="inspection-col">
+            <article class="panel inspection-card">
+              <div class="panel-head"><h3>세트 검사 이미지</h3><span id="inspectionSerial" class="muted small"></span><span id="inspectionImageTiming" class="muted small"></span></div>
+              <div id="inspectionSetImage" class="set-image"></div>
+            </article>
+            <article class="panel inspection-card">
+              <div class="panel-head"><h3>토크 파형</h3><span id="inspectionTorqueMeta" class="muted small"></span></div>
+              <div class="chart-box inspection-torque-chart"><canvas id="inspectionTorqueChart"></canvas></div>
+            </article>
+<article class="panel inspection-card">
+              <div class="panel-head"><h3>체결 영상</h3></div>
+              <div class="video-frame"><video id="inspectionVideo" playsinline></video><p id="inspectionVideoEmpty" class="video-empty">영상 미연동</p></div>
+              <div class="video-controls">
+                <button id="videoPlay" class="ghost" type="button" disabled>재생</button>
+                <button id="videoLoop" class="ghost" type="button" disabled>반복</button>
+                <select id="videoSpeed" disabled><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1.0x</option><option value="1.5">1.5x</option><option value="2">2.0x</option></select>
+                <input id="videoFrame" type="range" min="0" max="100" value="0" disabled>
+              </div>
+            </article>
+                      </div>
+        </div>
+      </section>
+
+      <section id="view-browse" class="view">
+        <div class="toolbar">
+          <input id="globalSearch" placeholder="통합 검색">
+          <select id="pageSize"><option>20</option><option>50</option><option>100</option></select>
+          <button id="exportXlsx" class="ghost">Excel 내보내기</button>
+          <button id="exportCsv" class="ghost">CSV 내보내기</button>
+          <button id="deleteSelectedMeasurements" class="ghost admin-only">선택 삭제</button>
+        </div>
+        <article class="panel">
+          <h3>일반 목록 보기</h3>
+          <div class="table-wrap"><table id="dataTable"></table></div>
+          <div id="pager" class="pager"></div>
+        </article>
+        <article class="panel">
+          <div class="panel-head"><h3>Excel 형태 보기</h3><button id="toggleDateOrder" class="ghost">날짜 역순</button><button id="savePivot" class="primary admin-only">저장</button></div>
+          <div class="table-wrap pivot-wrap"><table id="pivotTable"></table></div>
+        </article>
+      </section>
+
+      <section id="view-entry" class="view">
+        <div class="grid two">
+          <article class="panel">
+            <h3>날짜별 데이터 등록</h3>
+            <form id="entryForm" class="form-grid">
+              <label>날짜<input type="date" name="measurementDate" required></label>
+              <div class="field-with-action"><label>공정<select name="processId" required></select></label><button id="addProcessFromEntry" class="ghost admin-only" type="button">공정 추가</button></div>
+              <label>총체결<input name="totalCount" type="number" min="0" required></label>
+              <label>NG<input name="ngCount" type="number" min="0" required></label>
+              <label>분류실패<input name="etcCount" type="number" min="0" required></label>
+              <label>Cluster<input name="clusterCount" type="number" min="0" required></label>
+              <label class="wide">비고<textarea name="note" rows="4"></textarea></label>
+              <div class="wide helper">NG율 <b id="ngPreview">0.00%</b> · 분류실패% <b id="etcPreview">0.00%</b></div>
+              <button class="primary admin-only" type="submit">저장</button>
+            </form>
+          </article>
+          <article class="panel">
+            <h3>텍스트 대량 입력</h3>
+            <label>공정<select id="bulkTextProcess"></select></label>
+            <label class="wide">붙여넣기 데이터<textarea id="bulkText" rows="14" spellcheck="false" placeholder="&#9;2026-07-20&#9;2026-07-21&#10;총체결&#9;1013&#9;5580&#10;NG&#9;15&#9;28&#10;진성&#9;0&#9;0&#10;미검&#9;0&#9;0&#10;과검&#9;0&#9;0&#10;Cluster(Upper)&#9;115&#9;115&#10;Cluster(Lower(Near))&#9;0&#9;0&#10;Cluster(Lower(Far))&#9;0&#9;0&#10;Class&#9;0&#9;0&#10;분류실패&#9;0&#9;2"></textarea></label>
+            <div class="toolbar"><button id="previewBulkText" class="ghost">미리보기</button><button id="saveBulkText" class="primary admin-only">대량 저장</button></div>
+            <div class="table-wrap"><table id="bulkTextPreview"></table></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="view-processes" class="view">
+        <article class="panel"><div class="panel-head"><h3>공정 관리</h3><div class="panel-actions"><button id="deleteSelectedProcesses" class="ghost admin-only">선택 삭제</button><button id="newProcess" class="primary admin-only">공정 등록</button></div></div><input id="processSearch" placeholder="공정 검색"><div class="table-wrap"><table id="processTable"></table></div></article>
+      </section>
+      <section id="view-import" class="view">
+        <article class="panel"><h3>Excel 및 CSV 가져오기</h3><form id="importForm" class="form-grid"><label class="wide">파일 선택<input type="file" name="file" accept=".xlsx,.xls,.csv" required></label><label>중복 처리<select name="duplicateMode"><option value="overwrite">기존 데이터 덮어쓰기</option><option value="keep">기존 데이터 유지</option><option value="skip">중복 행 제외</option></select></label><button class="primary admin-only" type="submit">검증 후 저장</button></form><pre id="importResult" class="result"></pre></article>
+      </section>
+      <section id="view-users" class="view">
+        <article class="panel"><div class="panel-head"><h3>사용자 관리</h3><button id="newUser" class="primary admin-only">사용자 등록</button></div><div class="table-wrap"><table id="userTable"></table></div></article>
+      </section>
+      <section id="view-audit" class="view">
+        <article class="panel"><h3>변경 이력</h3><div class="table-wrap"><table id="auditTable"></table></div></article>
+      </section>
+      <section id="view-settings" class="view">
+        <article class="panel"><h3>설정</h3><form id="settingsForm" class="settings-grid">
+          <section class="settings-card"><h4>알림 설정</h4><label>데이터 미입력 경고 기준(일)<input name="missing_data_days_threshold" type="number" min="0" step="1"></label></section>
+          <section class="settings-card"><h4>경고 설정</h4><label>n연속 분류실패 0.5% 이상<input name="etc_consecutive_threshold_count" type="number" min="1" step="1"></label><label>하루 분류실패% 증가 경고 기준(%)<input name="etc_daily_increase_threshold" type="number" min="0" step="0.01"></label></section>
+          <section class="settings-card"><h4>데이터 경고 설정</h4><label>NG율 경고 기준(%)<input name="ng_rate_threshold" type="number" step="0.01"></label><label>분류실패% 경고 기준(%)<input name="etc_rate_threshold" type="number" step="0.01"></label><label>전일 대비 NG 증가 기준(%)<input name="ng_increase_threshold" type="number" step="1"></label><label>총체결 감소 기준(%)<input name="total_drop_threshold" type="number" step="1"></label></section>
+          <div class="settings-actions"><button class="primary admin-only" type="submit">설정 저장</button></div>
+        </form></article>
+      </section>
+    </main>
+    <aside id="alertDrawer" class="alert-drawer" aria-label="알림 및 경고 목록" aria-hidden="true">
+      <div class="alert-drawer-head">
+        <div><p class="eyebrow" id="alertDrawerEyebrow">알림</p><h3 id="alertDrawerTitle">알림 목록</h3></div>
+        <button id="closeAlertDrawer" class="ghost" type="button">닫기</button>
+      </div>
+      <div id="alertDrawerBody" class="alert-list"></div>
+    </aside>
+  </div>
+
+  <dialog id="modal"><form id="modalForm"><h3 id="modalTitle"></h3><div id="modalBody"></div><menu><button id="modalCancel" type="button" class="ghost">취소</button><button id="modalOk" type="submit" class="primary">확인</button></menu></form></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script>window.APP_USER = {role: "{{ current_user.role }}", name: "{{ current_user.name }}"};</script>
+  <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+</body>
+</html>
