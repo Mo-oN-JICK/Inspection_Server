@@ -1,0 +1,11 @@
+Flask==3.0.3
+Flask-SQLAlchemy==3.1.1
+Flask-Migrate==4.0.7
+Werkzeug==3.0.4
+SQLAlchemy==2.0.36
+psycopg[binary]==3.3.4
+openpyxl==3.1.5
+Pillow==12.3.0
+python-dotenv==1.0.1
+waitress==3.0.2
+pytest==8.3.2

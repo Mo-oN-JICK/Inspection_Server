@@ -1,54 +1,324 @@
 # Inspection Server
 
-Windows 설비 PC의 검사 데이터를 사내 서버로 모으는 프로젝트 모음입니다.
-집계 리포트를 보내는 ASP.NET Core 계열과, 체결 최종 이미지를 보내는 Flask 대시보드 계열 두 갈래가 있습니다.
+현장 설비 PC의 검사 데이터를 사내 서버 한 곳으로 모으고, 웹 브라우저로 보는 시스템입니다.
 
-## 프로젝트
+처음 설치하시는 분을 위해 명령어를 그대로 복사해 붙여넣을 수 있게 적었습니다.
+컴퓨터 용어를 몰라도 순서대로 따라 하면 됩니다.
 
-### 리포트 수집 (ASP.NET Core + PostgreSQL)
+---
 
-- `InspectionServer`: ASP.NET Core Web API, Swagger, PostgreSQL, 웹 대시보드
-- `InspectionAgent`: Windows Worker Service, SQLite outbox queue, 재시도 전송
-- `InspectionControlPanel`: Setup, Check, 실행 상태를 표시하는 Windows 제어판
+## 무엇이 무엇인지
 
-### 이미지 수집 (Flask + SQLite)
+| 이름 | 어디에 설치 | 하는 일 |
+|---|---|---|
+| **server** | 사내 서버 PC 한 대 (`10.233.23.56`) | 데이터를 받아 저장하고, 웹 화면을 보여 줍니다 |
+| **agents/InspectionAgent** | 설비 PC마다 | 1시간마다 검사 집계를 서버로 자동 전송합니다 |
+| **agents/DashboardImageAgent** | 설비 PC마다 | 체결 최종 이미지를 축소해 서버로 보냅니다 |
 
-- `WebDashboard`: 생산·품질 데이터 Flask 대시보드. 체결 최종 이미지 업로드 API와 세트 검사 이미지 화면을 포함합니다.
-- `DashboardImageAgent`: 현장 설비 PC에서 이미지를 축소해 `WebDashboard`로 보내는 WinForms 도구입니다.
+서버는 **한 대**, Agent는 **설비 대수만큼** 설치합니다.
 
-이미지는 DB BLOB이 아니라 파일로 저장하고, DB에는 경로와 크기만 둡니다.
-현장 무선망이 느려 해상도를 1/4로 낮추면 전 구간 지연이 21배 줄어드는 것을 실측했습니다.
-
-## 시작
-
-```powershell
-Copy-Item .\InspectionServer\appsettings.example.json .\InspectionServer\appsettings.json
-Copy-Item .\InspectionAgent\appsettings.example.json .\InspectionAgent\appsettings.json
-.\publish-windows.ps1
+```
+설비 PC ── InspectionAgent ──────┐
+  (집계)                          │
+                                  ├──▶  10.233.23.56:8000  ──▶  PostgreSQL
+설비 PC ── DashboardImageAgent ──┘         (server)              (데이터 보관)
+  (이미지)                                     │
+                                               ▼
+                                    사무실 PC 브라우저에서 조회
 ```
 
-실제 DB 비밀번호와 API Key는 Git에 올리지 않습니다. 각 PC에서 Setup을 실행해 `appsettings.json`에 입력합니다.
+---
 
-세부 설치 및 운영 방법은 각 프로젝트의 README를 참고합니다.
+## 1부. 서버 PC 설치
 
-## WebDashboard 실행
+**서버 PC에서 한 번만** 하는 작업입니다. 이 문서는 서버 주소를 `10.233.23.56`으로 적었습니다.
+주소가 다르면 아래 명령어의 `10.233.23.56`을 실제 주소로 바꾸세요.
+
+### 1-1. 준비물 두 가지 설치
+
+인터넷에서 받아 설치합니다. 설치 중 선택지는 모두 기본값 그대로 두면 됩니다.
+
+| 프로그램 | 받는 곳 | 설치할 때 주의 |
+|---|---|---|
+| Python 3.12 이상 | python.org/downloads | 첫 화면의 **Add python.exe to PATH** 체크박스를 반드시 켜세요 |
+| PostgreSQL 16 | postgresql.org/download/windows | 설치 중 물어보는 **postgres 비밀번호를 적어 두세요.** 나중에 씁니다 |
+
+설치가 끝나면 **PowerShell**을 엽니다. 시작 메뉴에서 `powershell`을 검색하면 나옵니다.
+
+다음을 입력해 Python이 제대로 깔렸는지 확인합니다.
 
 ```powershell
-cd WebDashboard
+python --version
+```
+
+`Python 3.12.x` 처럼 나오면 성공입니다. `찾을 수 없습니다`가 나오면 PATH 체크를 빠뜨린 것이니
+Python을 다시 설치하세요.
+
+### 1-2. 데이터를 담을 그릇 만들기
+
+PostgreSQL에 이 시스템이 쓸 공간과 계정을 만듭니다. 아래를 통째로 복사해 붙여넣으세요.
+`설비데이터비밀번호` 부분만 원하는 비밀번호로 바꾸고, **그 값을 적어 두세요.**
+
+```powershell
+$env:PGPASSWORD = "PostgreSQL 설치할 때 정한 postgres 비밀번호"
+& "C:\Program Files\PostgreSQL\16\bin\psql.exe" -U postgres -c "CREATE USER inspection WITH PASSWORD '설비데이터비밀번호';"
+& "C:\Program Files\PostgreSQL\16\bin\psql.exe" -U postgres -c "CREATE DATABASE inspection OWNER inspection;"
+```
+
+`CREATE ROLE`, `CREATE DATABASE`가 차례로 나오면 성공입니다.
+
+### 1-3. 프로그램 내려받기
+
+```powershell
+cd C:\
+git clone https://github.com/Mo-oN-JICK/Inspection_Server.git
+cd C:\Inspection_Server\server
+```
+
+`git`이 없다는 오류가 나오면, GitHub 페이지의 초록색 **Code** 버튼에서 **Download ZIP**을 받아
+`C:\Inspection_Server`에 풀어도 됩니다.
+
+### 1-4. 실행 환경 만들기
+
+```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-Copy-Item .env.example .env   # AGENT_API_KEY, SECRET_KEY 변경
+```
+
+마지막 줄에서 여러 줄이 흘러가다가 `Successfully installed ...`가 나오면 성공입니다.
+
+`이 시스템에서 스크립트를 실행할 수 없으므로` 라는 오류가 나오면, PowerShell에 다음을 한 번 입력한 뒤
+위 명령을 다시 실행하세요.
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+### 1-5. 설정 파일 채우기
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+```
+
+메모장이 열리면 다음 네 줄을 고칩니다.
+
+```env
+SECRET_KEY=아무거나_긴_문자열_예를들면_kQ8xR2mV7pL4
+AGENT_API_KEY=현장Agent와_공유할_열쇠_예를들면_fasten2026key
+DATABASE_URL=postgresql+psycopg://inspection:설비데이터비밀번호@localhost:5432/inspection
+ADMIN_PASSWORD=대시보드에_로그인할_비밀번호
+```
+
+- `설비데이터비밀번호` — 1-2에서 정한 값
+- `AGENT_API_KEY` — 서버와 모든 Agent가 **똑같이** 쓰는 열쇠입니다. 이 값을 적어 두세요. 2부에서 씁니다.
+
+저장하고 메모장을 닫습니다.
+
+### 1-6. 서버 켜기
+
+```powershell
+.\.venv\Scripts\Activate.ps1
 python -m waitress --host=0.0.0.0 --port=8000 run:app
 ```
 
-`requirements.txt`의 gunicorn은 Linux 전용입니다. Windows에서는 waitress를 씁니다.
+`Serving on http://0.0.0.0:8000`이 나오면 켜진 것입니다.
+**이 PowerShell 창을 닫으면 서버가 꺼집니다.** 창을 그대로 두세요.
 
-## DashboardImageAgent 빌드
+브라우저에서 `http://localhost:8000`에 들어가 로그인 화면이 뜨는지 확인합니다.
+아이디는 `admin`, 비밀번호는 1-5에서 정한 값입니다.
+
+### 1-7. 다른 PC에서 접속되게 열어 주기
+
+Windows 방화벽이 막고 있어서 이대로는 설비 PC에서 접속되지 않습니다.
+
+시작 메뉴에서 `powershell`을 검색하고, **마우스 오른쪽 클릭 → 관리자 권한으로 실행**합니다.
+그 창에 아래를 붙여넣습니다.
 
 ```powershell
-cd DashboardImageAgent
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o ..\release\DashboardImageAgent
+New-NetFirewallRule -DisplayName "Inspection Dashboard 8000" -Direction Inbound -Protocol TCP -LocalPort 8000 -Action Allow
 ```
 
-빌드된 exe는 Releases에서도 받을 수 있습니다.
+이제 사무실 아무 PC에서나 `http://10.233.23.56:8000`으로 접속됩니다.
+
+### 1-8. 컴퓨터를 켤 때 자동으로 실행되게 (선택)
+
+서버 PC를 재부팅해도 알아서 켜지게 하려면, 작업 스케줄러에 등록합니다.
+관리자 PowerShell에서 아래를 한 번 실행하세요.
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "C:\Inspection_Server\server\.venv\Scripts\python.exe" `
+  -Argument "-m waitress --host=0.0.0.0 --port=8000 run:app" -WorkingDirectory "C:\Inspection_Server\server"
+$trigger = New-ScheduledTaskTrigger -AtStartup
+Register-ScheduledTask -TaskName "InspectionDashboard" -Action $action -Trigger $trigger `
+  -RunLevel Highest -User "SYSTEM" -Description "생산 품질 대시보드 서버"
+```
+
+---
+
+## 2부. 설비 PC 설치
+
+**설비 PC마다** 반복합니다. 설비 PC에는 아무것도 미리 깔 필요가 없습니다.
+Agent는 필요한 것을 안에 다 담고 있습니다.
+
+### 2-1. 실행 파일 내려받기
+
+GitHub의 [Releases](https://github.com/Mo-oN-JICK/Inspection_Server/releases) 페이지에서
+최신 zip 파일을 받아 `C:\InspectionAgent\`에 풀어 놓습니다.
+
+| 받을 파일 | 용도 |
+|---|---|
+| `InspectionAgent-...-win-x64.zip` | 1시간마다 집계를 자동 전송 |
+| `DashboardImageAgent-...-win-x64.zip` | 체결 이미지를 골라서 전송 |
+
+집계만 필요하면 앞의 것만, 이미지 시험만 할 거면 뒤의 것만 받아도 됩니다.
+
+### 2-2. InspectionAgent 설정 (집계 자동 전송)
+
+`C:\InspectionAgent\` 폴더에서 `Setup-InspectionAgent.cmd`를 더블 클릭합니다.
+검은 창이 뜨면서 차례로 물어봅니다. 답을 입력하고 Enter를 누르세요.
+
+| 물어보는 것 | 넣을 값 | 설명 |
+|---|---|---|
+| Server URL | `http://10.233.23.56:8000` | 1부에서 만든 서버 주소 |
+| Machine ID | `LINE01_FASTEN` | **밑줄 하나**로 라인과 공정을 구분합니다. 설비마다 다르게 |
+| Machine IP | 이 설비 PC의 주소 | 모르면 `ipconfig`를 입력해 IPv4 주소를 확인 |
+| API Key | 1-5에서 정한 `AGENT_API_KEY` | 서버와 똑같아야 합니다 |
+
+연결이 되는지 확인합니다.
+
+```
+Check-InspectionAgent.cmd
+```
+
+`OK`가 나오면 성공입니다. `FAIL`이 나오면 아래 [문제 해결](#문제-해결)을 보세요.
+
+확인이 끝나면 `InspectionAgent.exe`를 더블 클릭해 실행합니다.
+창을 열어 둔 채로 두면 1시간마다 알아서 보냅니다.
+
+### 2-3. DashboardImageAgent 설정 (이미지 전송)
+
+`DashboardImageAgent.exe`를 더블 클릭하면 창이 뜹니다.
+
+1. **서버** — 주소에 `http://10.233.23.56:8000`, API Key에 1-5의 값을 넣고 **연결 테스트**를 누릅니다.
+   `연결 성공 · HTTP 200`이 나와야 합니다.
+2. **이미지 폴더** — **찾아보기**로 이미지가 들어 있는 폴더를 고르고, 날짜를 선택합니다.
+   `루트 아래 날짜 폴더 사용`이 켜져 있으면 실제로는 `고른폴더\2026-08-31` 안을 읽습니다.
+   날짜별로 나뉘어 있지 않으면 이 체크를 끄세요.
+3. **전송 설정** — 해상도는 **1/4**, JPEG 품질은 **80**으로 시작하는 것을 권합니다.
+   원본 그대로 보내면 무선망에서 26배 느립니다.
+4. **전송 시작** — 파일마다 걸린 시간이 아래 로그에 찍힙니다.
+
+---
+
+## 3부. 잘 들어오는지 확인
+
+사무실 PC 브라우저에서 `http://10.233.23.56:8000`에 접속해 로그인합니다.
+
+**집계 데이터** — 화면 왼쪽에서 공정을 고르면 날짜별 수량과 NG율이 보입니다.
+
+**이미지** — 공정과 날짜를 고른 뒤 **검사 이력** 표에서 Serial을 클릭하면,
+**세트 검사 이미지** 패널에 사진 4장이 뜹니다. 패널 제목 옆에
+`이미지 4장 312ms · 118KB`처럼 브라우저가 그리기까지 걸린 시간이 표시됩니다.
+
+두 번째부터는 브라우저가 사진을 기억해서 빠르게 나옵니다. 진짜 시간을 재려면
+`F12` → `Network` 탭 → `Disable cache` 체크 후 새로고침하세요.
+
+---
+
+## 문제 해결
+
+| 이런 증상 | 이유 | 이렇게 하세요 |
+|---|---|---|
+| Agent에 `FAIL` 또는 `연결 실패` | 방화벽에 막혔거나 주소가 틀림 | 1-7 방화벽 명령을 실행했는지 확인. 설비 PC에서 `Test-NetConnection 10.233.23.56 -Port 8000` 입력해 `TcpTestSucceeded : True`가 나오는지 확인 |
+| Agent에 `HTTP 401` | 열쇠가 다름 | 서버 `.env`의 `AGENT_API_KEY`와 Agent에 넣은 값을 대조. **값을 고쳤으면 서버를 껐다 켜야 합니다** |
+| Agent에 `HTTP 400` | Machine ID 형식 오류 | `LINE01_FASTEN`처럼 밑줄이 정확히 하나 있어야 합니다. 공백은 안 됩니다 |
+| Agent에 `HTTP 413` | 사진 한 장이 25MB를 넘음 | 해상도를 낮추거나 품질을 내리세요 |
+| 화면에 사진이 안 뜸 | 올린 Serial이 화면 목록과 다름 | 화면 표의 Serial 값을 그대로 복사해 `Serial 덮어쓰기`에 넣고 다시 보내세요 |
+| 서버가 `사이트에 연결할 수 없음` | 서버 PowerShell 창이 닫힘 | 1-6을 다시 실행하세요. 자주 그러면 1-8로 자동 실행 등록 |
+| `password authentication failed` | DB 비밀번호가 틀림 | `.env`의 `DATABASE_URL` 안 비밀번호가 1-2에서 정한 값과 같은지 확인 |
+| 전송이 유난히 느림 | 무선 AP 구간이 포화 | 해상도를 한 단계 더 낮추세요. 아래 실측표 참고 |
+
+그래도 안 되면 서버 PowerShell 창에 찍힌 마지막 몇 줄과 Agent 로그를 함께 보고하세요.
+Agent 로그는 `C:\ProgramData\InspectionAgent\logs\` 에 날짜별로 쌓입니다.
+
+---
+
+## 해상도를 얼마로 할지
+
+무선 AP를 통해 보내므로 사진 크기가 곧 속도입니다. 2026-08-31 실측값입니다.
+합성 원본 1224×1024, JPEG 품질 80, 업 8Mbps / 다운 20Mbps / RTT 25ms 조건이며 세트(4장) 기준입니다.
+
+| 해상도 | 세트 용량 | 보내기 | 화면에 뜨기까지 | 하루 1000세트면 |
+|---|---:|---:|---:|---:|
+| 원본 | 3,083 KB | 3,206 ms | 4,536 ms | 3.0 GB |
+| 1/2 | 630 KB | 651 ms | 964 ms | 615 MB |
+| **1/4** | **120 KB** | **127 ms** | **217 ms** | **117 MB** |
+
+1/4로 줄이면 용량은 26배, 화면에 뜨는 시간은 21배 빨라집니다.
+서버가 저장하는 데 걸리는 시간은 해상도와 상관없이 세트당 40ms 정도라, 느린 원인은 전부 무선 구간입니다.
+
+현장 사진으로 다시 재려면 서버 PC에서 아래를 실행하세요.
+
+```powershell
+cd C:\Inspection_Server
+python tools\image_latency_test.py --api-key <AGENT_API_KEY> --source C:\사진\한장.jpg --scales 1,0.5,0.25
+```
+
+---
+
+## 폴더 구조
+
+```
+Inspection_Server/
+├─ server/                     사내 서버에 설치하는 웹 대시보드 (Python Flask)
+│  ├─ run.py                   서버 실행 진입점
+│  ├─ app/routes.py            사람이 보는 화면과 조회 API
+│  ├─ app/agent_api.py         Agent 가 데이터를 보내는 API
+│  ├─ app/models.py            데이터베이스 표 정의
+│  └─ tests/                   자동 검사
+├─ agents/
+│  ├─ InspectionAgent/         집계 자동 전송 (C# 서비스)
+│  └─ DashboardImageAgent/     이미지 전송 (C# 화면)
+└─ tools/
+   └─ image_latency_test.py    해상도별 전송 시간 측정
+```
+
+이미지 파일은 데이터베이스가 아니라 서버의 `server/instance/inspection_images/` 폴더에 저장됩니다.
+데이터베이스에는 파일 위치와 크기만 들어갑니다. 이렇게 하면 데이터베이스가 커지지 않아
+백업이 가볍고, 브라우저가 사진을 기억해 두 번째부터는 다시 받지 않습니다.
+
+---
+
+## 개발자용
+
+- `server/README.md` — 대시보드 기능, 데이터 이관, 백업/복구, 입력 형식
+- `agents/InspectionAgent/README.md` — 아웃박스 큐, 재시도, 서비스 등록
+- `agents/DashboardImageAgent/README.md` — 파일명 규칙, 빌드
+
+Agent 가 서버에 보내는 규격입니다. 다른 언어로 직접 만들 때 참고하세요.
+
+```
+POST /api/v1/reports/hourly          집계 (snake_case JSON, X-API-Key 헤더)
+POST /api/v1/reports/model-changes   기종 변경
+POST /api/v1/reports/snapshots       PC 상태
+GET  /api/v1/agent-requests?machine_id=...   서버가 시킨 일 가져가기
+POST /api/v1/agent-requests/<id>/ack         처리 완료 알리기
+POST /api/agent/images/<serial>/<frame>      JPEG 바이트를 본문에 그대로
+GET  /healthz                        연결 확인 (인증 불필요)
+```
+
+테스트 실행:
+
+```powershell
+cd server
+.\.venv\Scripts\Activate.ps1
+python -m pytest -q
+```
+
+Agent 빌드:
+
+```powershell
+.\tools\publish-agents.ps1
+```
