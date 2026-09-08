@@ -19,15 +19,6 @@
           </details>
           <nav class="top-tabs" aria-label="주 메뉴">
             <button data-view="dashboard">종합 대시보드</button>
-            <button data-view="browse">데이터 조회</button>
-            <button data-view="inspection">검사 이력</button>
-            {% if current_user.role == "admin" %}
-            <button data-view="entry">데이터 입력</button>
-            <button data-view="processes">공정 관리</button>
-            <button data-view="users">사용자 관리</button>
-            <button data-view="audit">변경 이력</button>
-            <button data-view="settings">설정</button>
-            {% endif %}
           </nav>
         </div>
         <div class="page-intro">
@@ -102,10 +93,15 @@
           <aside class="process-detail-side">
             <article class="side-panel"><h4>설비 상태</h4><ul id="equipmentStatus" class="equipment-list"></ul></article>
             <article class="side-panel">
-              <div class="side-panel-head"><h4>NG 유형 Top 5</h4><div id="ngTypeScope" class="scope-tabs"><button type="button" class="ghost active" data-scope="period">설정기간</button><button type="button" class="ghost" data-scope="day">일별</button><button type="button" class="ghost" data-scope="hour">시간별</button></div></div>
+              <div class="side-panel-head"><h4>NG 유형 Top 3</h4><div id="ngTypeScope" class="scope-tabs"><button type="button" class="ghost active" data-scope="period">설정기간</button><button type="button" class="ghost" data-scope="day">일별</button><button type="button" class="ghost" data-scope="hour">시간별</button></div></div>
               <p id="ngTypeScopeLabel" class="muted small"></p>
               <div id="ngTypeTop" class="ng-type-list"></div>
-              <button id="ngTypeBrowse" type="button" class="ghost side-panel-action">상세 데이터 조회</button>
+              <button id="ngTypeMore" type="button" class="ghost side-panel-action hidden">더보기</button>
+            </article>
+            <article class="side-panel">
+              <h4>모델별 이력</h4>
+        <p id="processModelScopeLabel" class="muted small"></p>
+              <div id="processModelList" class="model-list"></div>
             </article>
           </aside>
         </section>

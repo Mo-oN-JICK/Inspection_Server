@@ -326,10 +326,11 @@ def test_process_panels_top5_and_equipment(client):
     ))
     db.session.commit()
     data = client.get("/api/process-panels?process=CBoxDrainPan&product=AC&line=EF&start=2026-07-20&end=2026-07-20").get_json()
-    assert [item["name"] for item in data["ngTypes"]] == ["진성", "미검", "과검", "Cluster(Upper)", "Cluster(Lower(Near))"]
-    assert data["ngTypes"][0]["rate"] == rate(10, 34)
+    assert [item["name"] for item in data["ngTypes"]] == ["NG_설삽", "NG_Screw없음", "NG_헛돎", "분류실패", "NG_체결위치불량"]
+    assert data["ngTypes"][0]["rate"] == rate(4, 12)
     assert {item["level"] for item in data["equipment"]} <= {"green", "orange", "red"}
-    assert data["equipment"][-1]["name"] == "Agent 시그널"
+    assert data["equipment"][-1]["name"] == "Agent"
+    assert data["equipment"][0]["level"] in {"green", "orange", "red"}
 
 
 def test_inspection_records_summary_and_filter(client):

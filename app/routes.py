@@ -391,14 +391,20 @@ def hourly_dummy_rows(process_id: int, measurement_date: date, total_count: int,
     ]
 
 
+# ponytail: Cluster 계열은 FAS Description 이름으로 노출한다. field=None 은 전용 컬럼이 아직 없는 유형.
 NG_TYPE_FIELDS = [
-    ("진성", "trueDefectCount"),
-    ("미검", "missedInspectionCount"),
-    ("과검", "overInspectionCount"),
-    ("Cluster(Upper)", "clusterUpperCount"),
-    ("Cluster(Lower(Near))", "clusterLowerNearCount"),
-    ("Cluster(Lower(Far))", "clusterLowerFarCount"),
-    ("Class", "classCount"),
+    ("NG_설삽", "clusterUpperCount"),
+    ("NG_Screw없음", "clusterLowerNearCount"),
+    ("NG_헛돎", "clusterLowerFarCount"),
+    ("NG_체결위치불량", "classCount"),
+    ("NG_설삽의심", None),
+    ("NG_Screw돌출", None),
+    ("NG_Screw기울어짐", None),
+    ("NG_토크미달", None),
+    ("NG_토크초과", None),
+    ("NG_이물", None),
+    ("NG_홀변형", None),
+    ("분류실패", "etcCount"),
 ]
 
 
@@ -408,7 +414,72 @@ def process_panels():
     process = selected_process(request.args)
     if not process:
         return jsonify({"equipment": [], "ngTypes": []})
-    return jsonify({"equipment": equipment_status(process), "ngTypes": ng_type_top(process, request.args)})
+    return jsonify({
+        "equipment": equipment_status(process),
+        "ngTypes": ng_type_top(process, request.args),
+        "models": model_ng_summary(panel_records(process, request.args)),
+    })
+
+
+def panel_records(process: ProcessMaster, args) -> list[dict]:
+    """모델별 이력도 NG 유형 카드와 같은 범위(설정기간/일별/시간별)를 따른다."""
+    scope = args.get("scope") or "period"
+    selected = args.get("date")
+    if scope == "period" and args.get("start") and args.get("end"):
+        start, end = date.fromisoformat(args["start"]), date.fromisoformat(args["end"])
+        records = []
+        current = start
+        while current <= end and len(records) < 3000:
+            records.extend(inspection_dummy_day(process, current))
+            current += timedelta(days=1)
+        return records
+    if not selected:
+        return []
+    records = inspection_dummy_day(process, date.fromisoformat(selected))
+    if scope == "hour" and args.get("hour"):
+        records = [item for item in records if item["time"][:2] == args["hour"][:2]]
+    return records
+
+
+def model_summary(records: list[dict]) -> list[dict]:
+    counts: dict[tuple[str, str], int] = {}
+    totals: dict[str, int] = {}
+    for item in records:
+        key = (item["model"], item["result"])
+        counts[key] = counts.get(key, 0) + 1
+        totals[item["model"]] = totals.get(item["model"], 0) + 1
+    return [
+        {"model": model, "result": result, "count": count, "rate": rate(count, totals[model])}
+        for (model, result), count in sorted(counts.items())
+    ]
+
+
+def model_ng_summary(records: list[dict]) -> list[dict]:
+    """모델(Serial 앞 4자리)별로 병합해 판정/NG 유형 요약을 만든다."""
+    models: dict[str, dict] = {}
+    for item in records:
+        row = models.setdefault(item["model"], {"model": item["model"], "total": 0, "ok": 0, "ng": 0, "etc": 0, "ngTypes": {}})
+        row["total"] += 1
+        if item["result"] == "NG":
+            row["ng"] += 1
+            row["ngTypes"][item["classCluster"]] = row["ngTypes"].get(item["classCluster"], 0) + 1
+        elif item["result"] == "OK":
+            row["ok"] += 1
+        else:
+            row["etc"] += 1
+    result = []
+    for row in sorted(models.values(), key=lambda item: (-item["ng"], item["model"])):
+        types = sorted(row["ngTypes"].items(), key=lambda item: -item[1])
+        result.append({
+            "model": row["model"],
+            "total": row["total"],
+            "ok": row["ok"],
+            "ng": row["ng"],
+            "etc": row["etc"],
+            "ngRate": rate(row["ng"], row["total"]),
+            "ngTypes": [{"name": name, "count": count} for name, count in types],
+        })
+    return result
 
 
 def equipment_status(process: ProcessMaster) -> list[dict]:
@@ -418,9 +489,18 @@ def equipment_status(process: ProcessMaster) -> list[dict]:
         {"name": name, "level": "red" if (seed + index * 3) % 7 == 0 else "green"}
         for index, name in enumerate(["Driver", "Camera", "PLC", "Interlock"])
     ]
+    # ponytail: Driver는 연결 끊김이 빨강, 설정 변경이 노랑. 사유는 호버로 본다.
+    changed = [f"Driver{index}" for index in range(2) if (seed + index * 5) % 4 == 0]
+    if items[0]["level"] == "red":
+        items[0]["detail"] = "Driver 연결 끊김"
+    elif changed:
+        items[0]["level"] = "orange"
+        items[0]["detail"] = f"설정 변경 : {', '.join(changed)}"
+    else:
+        items[0]["detail"] = "정상 (Driver0, Driver1)"
     minutes = (seed * 13) % 95
     level = "green" if minutes < 10 else "orange" if minutes < 70 else "red"
-    items.append({"name": "Agent 시그널", "level": level, "detail": f"마지막 수신 : {minutes}분 전"})
+    items.append({"name": "Agent", "level": level, "detail": f"마지막 수신 : {minutes}분 전"})
     return items
 
 
@@ -438,14 +518,14 @@ def ng_type_top(process: ProcessMaster, args) -> list[dict]:
     else:
         return []
     rows = query.all()
-    counts = {label: sum(getattr(row, field) for row in rows) for label, field in NG_TYPE_FIELDS}
+    counts = {label: sum(getattr(row, field) for row in rows) if field else 0 for label, field in NG_TYPE_FIELDS}
     if sum(counts.values()) == 0:
         counts = ng_type_dummy(process, rows, selected)
     if scope == "hour":
         share = hour_ng_share(process, selected, args.get("hour"))
         counts = {label: round(value * share) for label, value in counts.items()}
     total = sum(counts.values())
-    top = sorted(counts.items(), key=lambda item: -item[1])[:5]
+    top = sorted(counts.items(), key=lambda item: -item[1])
     return [{"name": label, "count": value, "rate": rate(value, total)} for label, value in top if value > 0]
 
 
@@ -472,7 +552,9 @@ def hour_ng_share(process: ProcessMaster, selected: str | None, hour: str | None
 
 
 INSPECTION_MODELS = ["4 Way", "1 Way"]
-INSPECTION_NG_CLASSES = ["진성", "미검", "과검", "Cluster(Upper)", "Cluster(Lower(Near))", "Cluster(Lower(Far))", "Class"]
+# ponytail: FAS Serial 앞 4자리(모델 코드) 더미 풀. 실제 수집 붙으면 삭제.
+FAS_MODEL_CODES = ["1PW0", "1PW1", "2AB3", "3CD9", "4EF2"]
+INSPECTION_NG_CLASSES = [label for label, _ in NG_TYPE_FIELDS if label != "분류실패"]
 INSPECTION_RESULTS = ["OK", "NG", "미검사", "기타"]
 
 
@@ -499,13 +581,7 @@ def inspection_records():
             records = [item for item in records if item[field] == wanted]
     summary = {name: sum(1 for item in records if item["result"] == name) for name in INSPECTION_RESULTS}
     summary["total"] = len(records)
-    models = []
-    for model in INSPECTION_MODELS:
-        subset = [item for item in records if item["model"] == model]
-        for result in INSPECTION_RESULTS:
-            count = sum(1 for item in subset if item["result"] == result)
-            if count:
-                models.append({"model": model, "result": result, "count": count, "rate": rate(count, len(subset))})
+    models = model_summary(records)
     hourly = {f"{hour:02d}:00": {"time": f"{hour:02d}:00", "totalCount": 0, "ngCount": 0} for hour in range(24)}
     for item in records:
         slot = hourly[item["time"][:2] + ":00"]
@@ -553,18 +629,23 @@ def inspection_dummy_day(process: ProcessMaster, day: date) -> list[dict]:
     # ponytail: Serial 단위 이력이 DB에 없어 집계값을 결정적으로 쪼갠 더미.
     row = DailyMeasurement.query.filter_by(processId=process.id, measurementDate=day).first()
     total, ng, etc = measurement_values(process, day, row)
-    count = min(total, 24)
+    count = min(total, 96)
     if count <= 0:
         return []
-    # ponytail: 샘플 24건이라 실비율대로면 NG가 0건이 된다. 있으면 최소 1건은 보이게 한다.
-    ng_slots = min(count, max(1, round(count * ng / total))) if total and ng else 0
-    etc_slots = min(count - ng_slots, max(1, round(count * etc / total))) if total and etc else 0
+    # ponytail: 샘플이 적으면 실비율대로 NG가 0건이 된다. 있으면 최소 1건은 보이게 한다.
+    # ponytail: 실험용이라 그날 NG/분류실패는 비율로 줄이지 않고 실제 건수만큼 샘플에 담는다.
+    ng_slots = min(count, ng)
+    etc_slots = min(count - ng_slots, etc)
     records = []
     for index in range(count):
         seed = process.id * 7919 + day.toordinal() * 31 + index
+        model_index = (process.id + day.toordinal() + index) % len(FAS_MODEL_CODES)
         if index < ng_slots:
             result = "NG"
-            cls = INSPECTION_NG_CLASSES[seed % len(INSPECTION_NG_CLASSES)]
+            # ponytail: 모델마다 주력 불량 유형이 따로 있게 편중시켜 분석 실험이 되게 한다.
+            favorites = [(model_index * 3 + step) % len(INSPECTION_NG_CLASSES) for step in range(3)]
+            pick = favorites[seed % 3] if seed % 10 < 7 else (seed // 3) % len(INSPECTION_NG_CLASSES)
+            cls = INSPECTION_NG_CLASSES[pick]
         elif index < ng_slots + etc_slots:
             result, cls = "기타", "분류실패"
         elif seed % 47 == 0:
@@ -572,11 +653,14 @@ def inspection_dummy_day(process: ProcessMaster, day: date) -> list[dict]:
         else:
             result, cls = "OK", "OK"
         minute = seed % 60
+        code = FAS_MODEL_CODES[model_index]
+        serial = f"{code}{(process.id * 1000000 + day.toordinal() * 100 + index) % 10**9:09d}"
         records.append({
             "date": day.isoformat(),
-            "time": f"{7 + index * 15 // 24:02d}:{minute:02d}:{seed // 7 % 60:02d}",
-            "serial": f"1PW{(process.id * 1000000 + day.toordinal() * 100 + index) % 10**10:010d}",
-            "model": INSPECTION_MODELS[seed % len(INSPECTION_MODELS)],
+            "time": f"{7 + index * 16 // count:02d}:{minute:02d}:{seed // 7 % 60:02d}",
+            "serial": serial,
+            # FAS 공정은 Serial 앞 4자리가 모델 코드다.
+            "model": serial[:4] if process.type.upper().startswith("FAS") else INSPECTION_MODELS[seed % len(INSPECTION_MODELS)],
             "result": result,
             "classCluster": cls,
         })

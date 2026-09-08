@@ -19,6 +19,8 @@ const state = {
   processDetailDate: "",
   processDetailScope: "period",
   processDetailHour: "",
+  ngTypes: [],
+  ngTypeExpanded: false,
   inspection: { data: null, serial: "", model: "", result: "", cls: "", detail: null, point: 0 },
   charts: {},
 };
@@ -499,6 +501,13 @@ function bind() {
       showView("main", "Main");
     };
   });
+  if ($("#mainStatusBoard")) $("#mainStatusBoard").onclick = (event) => {
+    const button = event.target.closest("button.main-platform-go");
+    if (!button) return;
+    showView("dashboard", "종합 대시보드");
+    setTypeFamily(button.dataset.family);
+    applyProcessTreeFilter({ product: button.dataset.product });
+  };
   $("#processTree").onclick = (event) => {
     const button = event.target.closest("button[data-product]");
     if (!button) return;
@@ -506,7 +515,10 @@ function bind() {
     showView("dashboard", "종합 대시보드");
     applyProcessTreeFilter(button.dataset);
   };
-  if ($("#ngTypeBrowse")) $("#ngTypeBrowse").onclick = () => openInspection("");
+  if ($("#ngTypeMore")) $("#ngTypeMore").onclick = () => {
+    state.ngTypeExpanded = !state.ngTypeExpanded;
+    renderNgTypes();
+  };
   if ($("#ngTypeScope")) $("#ngTypeScope").onclick = (event) => {
     const button = event.target.closest("button[data-scope]");
     if (!button) return;
@@ -524,6 +536,7 @@ function bind() {
   $("#themeToggle").onclick = () => {
     document.body.classList.toggle("dark");
     $("#themeToggle").textContent = document.body.classList.contains("dark") ? "밝은 모드" : "다크 모드";
+    applyFiltersImmediately();
   };
   ["start", "end"].forEach((id) => {
     $("#" + id).addEventListener("change", () => {
@@ -841,19 +854,33 @@ function renderMainStatusBoard() {
     groups.get(product).push(process);
   });
   const warningProcessIds = new Set(state.alerts.filter((alert) => alert.level !== "notice").map((alert) => Number(alert.processId)));
-  const statuses = [["판정 안정", "stable"], ["예외 초과", "exception"], ["설비 점검", "inspection"], ["비가동", "stopped"]];
   const activeProcesses = [...groups.values()].flat();
   const selection = selectedHierarchyLabel().replace(/^(Product|Line|Process): /, "");
   $("#mainBoardTitle").textContent = `${selection} 공정 현황`;
   $("#mainBoardMeta").textContent = `활성 공정 ${fmt(activeProcesses.length)}개 · 경고 ${fmt(activeProcesses.filter((process) => warningProcessIds.has(Number(process.id))).length)}건`;
   board.innerHTML = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([product, processes]) => {
     const warningCount = processes.filter((process) => warningProcessIds.has(Number(process.id))).length;
-    const tiles = statuses.map(([status, tone]) => {
-      const count = processes.filter((process) => statusBase(process.status) === status).length;
-      return `<div class="main-status-tile ${tone}"><span>${esc(status)}</span><strong>${fmt(count)}<small>공정</small></strong></div>`;
-    }).join("");
-    return `<article class="main-status-group"><header><div><p>PRODUCT</p><h4>${esc(product)}</h4></div><span class="main-group-total">${fmt(processes.length)}개 공정${warningCount ? ` · 경고 ${fmt(warningCount)}` : ""}</span></header><div class="main-status-grid">${tiles}</div></article>`;
+    const counts = { FAS: 0, ORBIT: 0 };
+    processes.forEach((process) => { counts[processFamily(process)] = (counts[processFamily(process)] || 0) + 1; });
+    const tiles = ["FAS", "ORBIT"].map((family) => `<div class="main-platform-tile ${family.toLowerCase()}"><span class="platform-mark">${family}</span><strong>${fmt(counts[family])}<small>공정</small></strong></div>`).join("");
+    const actions = ["FAS", "ORBIT"].map((family) => `<button type="button" class="main-platform-go" data-product="${esc(product)}" data-family="${family}"${counts[family] ? "" : " disabled"}>${family} 적용 공정 보기</button>`).join("");
+    return `<article class="main-status-group"><header><div><p>PRODUCT</p><h4>${esc(product)}</h4></div><span class="main-group-total">${fmt(processes.length)}개 공정${warningCount ? ` · 경고 ${fmt(warningCount)}` : ""}</span></header><div class="main-status-grid main-platform-grid">${tiles}<div class="main-platform-actions">${actions}</div></div></article>`;
   }).join("") || `<div class="empty">표시할 활성 공정이 없습니다</div>`;
+}
+
+function processFamily(process) {
+  // ponytail: 플랫폼 구분은 Type 문자열 기준. ORBIT 버전 값이 있으면 ORBIT으로 본다.
+  const type = String(process.type || "").toUpperCase();
+  if (type.startsWith("FAS")) return "FAS";
+  if (type.includes("ORBIT") || String(process.orbitVersion || "").trim()) return "ORBIT";
+  return "FAS";
+}
+
+function setTypeFamily(family) {
+  const types = uniqueValues(state.options.types || state.options.processes.map((process) => process.type));
+  const wanted = new Set(types.filter((type) => processFamily({ type }) === family));
+  $$('input[name="typeFilter"]').forEach((input) => { input.checked = wanted.has(input.value); });
+  renderTypeOptions();
 }
 
 function renderKpis(data) {
@@ -1077,13 +1104,12 @@ async function renderProcessDetailDashboard() {
     datasets: [
       { label: "NG", data: rows.map((row) => row.ngCount), backgroundColor: rows.map((row) => row.date === selectedDate ? "rgba(255,93,93,1)" : "rgba(255,93,93,.68)"), stack: "defect" },
       { label: "분류실패", data: rows.map((row) => row.etcCount), backgroundColor: rows.map((row) => row.date === selectedDate ? "rgba(255,176,32,1)" : "rgba(255,176,32,.72)"), stack: "defect" },
-      { label: "총체결", type: "line", data: rows.map((row) => row.totalCount), borderColor: "#58a6ff", backgroundColor: "#58a6ff", tension: .28, pointRadius: 3, yAxisID: "total" },
     ],
   }, {
+    plugins: { tooltip: { callbacks: { footer: (items) => totalTooltip(rows[items[0]?.dataIndex]) } } },
     scales: {
-      x: { stacked: true, ticks: { color: "#a8b3c7" }, grid: { color: "rgba(148,163,184,.12)" } },
-      y: { stacked: true, beginAtZero: true, ticks: { color: "#a8b3c7" }, grid: { color: "rgba(148,163,184,.16)" } },
-      total: { position: "right", beginAtZero: true, ticks: { color: "#58a6ff" }, grid: { drawOnChartArea: false } },
+      x: { stacked: true, ticks: { color: tickColor() }, grid: { color: "rgba(148,163,184,.12)" } },
+      y: { stacked: true, beginAtZero: true, ticks: { color: tickColor() }, grid: { color: "rgba(148,163,184,.16)" } },
     },
   });
   $("#processDailyChart").onclick = (event) => {
@@ -1093,11 +1119,25 @@ async function renderProcessDetailDashboard() {
     state.processDetailScope = "day";
     if (date && date !== state.processDetailDate) {
       state.processDetailDate = date;
-      window.setTimeout(renderProcessDetailDashboard, 0);
+      state.processDetailHour = "";
+      // 일별 차트는 강조 색만 바뀌므로 다시 그리지 않는다. 바뀐 영역만 갱신.
+      highlightDailyBars(dailyChart, rows, date);
+      renderProcessHourly(date);
       return;
     }
     renderProcessSidePanels();
   };
+  await renderProcessHourly(selectedDate);
+}
+
+function highlightDailyBars(dailyChart, rows, selectedDate) {
+  dailyChart.data.datasets[0].backgroundColor = rows.map((row) => row.date === selectedDate ? "rgba(255,93,93,1)" : "rgba(255,93,93,.68)");
+  dailyChart.data.datasets[1].backgroundColor = rows.map((row) => row.date === selectedDate ? "rgba(255,176,32,1)" : "rgba(255,176,32,.72)");
+  dailyChart.update("none");
+}
+
+async function renderProcessHourly(selectedDate) {
+  const query = params();
   query.set("date", selectedDate);
   const hourlyRows = selectedDate ? await api("/api/process-hourly?" + query) : [];
   $("#processHourlyTitle").textContent = selectedDate ? `[${selectedDate.slice(5)}] 시간별 검사 결과` : "시간별 검사 결과";
@@ -1106,13 +1146,12 @@ async function renderProcessDetailDashboard() {
     datasets: [
       { label: "NG", data: hourlyRows.map((row) => row.ngCount), borderColor: "#ff6b6b", backgroundColor: "#ff6b6b", tension: .28, pointRadius: 2 },
       { label: "분류실패", data: hourlyRows.map((row) => row.etcCount), borderColor: "#ffb020", backgroundColor: "#ffb020", tension: .28, pointRadius: 2 },
-      { label: "총체결", data: hourlyRows.map((row) => row.totalCount), borderColor: "#58a6ff", backgroundColor: "#58a6ff", tension: .28, pointRadius: 1, yAxisID: "total" },
     ],
   }, {
+    plugins: { tooltip: { callbacks: { footer: (items) => totalTooltip(hourlyRows[items[0]?.dataIndex]) } } },
     scales: {
-      x: { ticks: { color: "#a8b3c7", maxTicksLimit: 12 }, grid: { color: "rgba(148,163,184,.12)" } },
-      y: { beginAtZero: true, ticks: { color: "#a8b3c7" }, grid: { color: "rgba(148,163,184,.16)" } },
-      total: { position: "right", beginAtZero: true, ticks: { color: "#58a6ff" }, grid: { drawOnChartArea: false } },
+      x: { ticks: { color: tickColor(), maxTicksLimit: 12 }, grid: { color: "rgba(148,163,184,.12)" } },
+      y: { beginAtZero: true, ticks: { color: tickColor() }, grid: { color: "rgba(148,163,184,.16)" } },
     },
   });
   $("#processHourlyChart").onclick = (event) => {
@@ -1130,6 +1169,37 @@ async function renderProcessDetailDashboard() {
   await renderProcessSidePanels();
 }
 
+function totalTooltip(row) {
+  return row ? `총체결 ${fmt(row.totalCount)}` : "";
+}
+
+function renderProcessModels(models) {
+  const box = $("#processModelList");
+  if (!box) return;
+  const rows = models || [];
+  // 모델 x NG유형 매트릭스로 보여 줘야 어느 모델에 어떤 불량이 몰리는지 보인다.
+  const totals = {};
+  rows.forEach((row) => (row.ngTypes || []).forEach((type) => (totals[type.name] = (totals[type.name] || 0) + type.count)));
+  const types = Object.keys(totals).sort((a, b) => totals[b] - totals[a]);
+  if (!rows.length) return (box.innerHTML = `<div class="empty">데이터 없음</div>`);
+  const peak = Math.max(1, ...rows.flatMap((row) => (row.ngTypes || []).map((type) => type.count)));
+  const head = `<tr><th>Model</th><th class="num">검사</th><th class="num">NG</th>${types.map((name) => `<th class="num ng-col" title="${esc(name)}">${esc(name.replace(/^NG_/, ""))}</th>`).join("")}</tr>`;
+  const body = rows
+    .map((row) => {
+      const map = Object.fromEntries((row.ngTypes || []).map((type) => [type.name, type.count]));
+      const cells = types
+        .map((name) => {
+          const count = map[name] || 0;
+          return `<td class="num heat" style="--heat:${count ? 0.12 + (count / peak) * 0.55 : 0}" title="${esc(row.model)} · ${esc(name)} ${fmt(count)}건">${count ? fmt(count) : "-"}</td>`;
+        })
+        .join("");
+      return `<tr><td><b>${esc(row.model)}</b></td><td class="num">${fmt(row.total)}</td><td class="num ${row.ng ? "bad" : ""}">${fmt(row.ng)} <small class="muted">${pct(row.ngRate)}</small></td>${cells}</tr>`;
+    })
+    .join("");
+  const foot = `<tr class="model-total"><td>합계</td><td class="num">${fmt(rows.reduce((sum, row) => sum + row.total, 0))}</td><td class="num">${fmt(rows.reduce((sum, row) => sum + row.ng, 0))}</td>${types.map((name) => `<td class="num">${fmt(totals[name])}</td>`).join("")}</tr>`;
+  box.innerHTML = `<table class="model-matrix"><thead>${head}</thead><tbody>${body}</tbody><tfoot>${foot}</tfoot></table>`;
+}
+
 async function renderProcessSidePanels() {
   if (!$("#ngTypeTop") || !$("#equipmentStatus")) return;
   const query = params();
@@ -1139,12 +1209,28 @@ async function renderProcessSidePanels() {
   $$("#ngTypeScope button").forEach((button) => button.classList.toggle("active", button.dataset.scope === state.processDetailScope));
   const data = await api("/api/process-panels?" + query);
   $("#equipmentStatus").innerHTML = data.equipment
-    .map((item) => `<li><span class="status-dot ${esc(item.level)}"></span><span>${esc(item.name)}</span>${item.detail ? `<small>${esc(item.detail)}</small>` : ""}</li>`)
+    .map((item) => {
+      return `<li${item.detail ? ` title="${esc(item.detail)}"` : ""}><span class="status-dot ${esc(item.level)}"></span><span>${esc(item.name)}</span></li>`;
+    })
     .join("") || `<li class="muted">설비 정보 없음</li>`;
+  renderProcessModels(data.models);
   $("#ngTypeScopeLabel").textContent = ngTypeScopeLabel();
-  $("#ngTypeTop").innerHTML = data.ngTypes
-    .map((item) => `<div class="ng-type-item" role="button" tabindex="0" data-ng-class="${esc(item.name)}"><div class="ng-type-head"><span title="${esc(item.name)}">${esc(item.name)}</span><b>${pct(item.rate)}</b></div><div class="ng-type-gauge"><i style="width:${Math.min(100, Number(item.rate) || 0)}%"></i></div><small class="muted">${fmt(item.count)}건</small></div>`)
+  if ($("#processModelScopeLabel")) $("#processModelScopeLabel").textContent = ngTypeScopeLabel();
+  state.ngTypes = data.ngTypes;
+  renderNgTypes();
+}
+
+function renderNgTypes() {
+  const items = state.ngTypes || [];
+  const shown = state.ngTypeExpanded ? items : items.slice(0, 3);
+  $("#ngTypeTop").innerHTML = shown
+    .map((item) => `<div class="ng-type-item" role="button" tabindex="0" data-ng-class="${esc(item.name)}"><div class="ng-type-head"><span title="${esc(item.name)}">${esc(item.name)} <small class="muted">(${fmt(item.count)}건)</small></span><b>${pct(item.rate)}</b></div><div class="ng-type-gauge"><i style="width:${Math.min(100, Number(item.rate) || 0)}%"></i></div></div>`)
     .join("") || `<div class="empty">표시할 NG 유형이 없습니다</div>`;
+  const more = $("#ngTypeMore");
+  if (more) {
+    more.classList.toggle("hidden", items.length <= 3);
+    more.textContent = state.ngTypeExpanded ? "접기" : `더보기 (${items.length - 3})`;
+  }
 }
 
 function openInspection(cls) {
@@ -1446,6 +1532,11 @@ function renderGroupedDailyMain(rows) {
     });
   });
   renderTable("#dailyMainTable", ["Process", "구분", ...orderedDates], bodyRows);
+}
+
+function tickColor() {
+  // 다크/라이트 전환 시 축 글씨가 배경에 묻히지 않게 테마 변수를 따라간다.
+  return getComputedStyle(document.body).getPropertyValue("--muted").trim() || "#a8b3c7";
 }
 
 function chart(id, type, data, options = {}) {
@@ -1794,12 +1885,12 @@ function renderGroupedProcessTrend(rows) {
         },
       },
       scales: {
-        x: { stacked: true, ticks: { color: "#a8b3c7", maxRotation: 45, minRotation: 0 }, grid: { color: "rgba(148,163,184,.12)" } },
+        x: { stacked: true, ticks: { color: tickColor(), maxRotation: 45, minRotation: 0 }, grid: { color: "rgba(148,163,184,.12)" } },
         y: {
           stacked: true,
           beginAtZero: true,
           max: hasPercent ? PERCENT_AXIS_MAX : undefined,
-          ticks: { color: "#a8b3c7", callback: (value) => hasPercent ? `${value}%` : Number(value).toLocaleString("ko-KR") },
+          ticks: { color: tickColor(), callback: (value) => hasPercent ? `${value}%` : Number(value).toLocaleString("ko-KR") },
           grid: { color: "rgba(148,163,184,.16)" },
         },
       },
@@ -1924,11 +2015,11 @@ function chartTrend(rows) {
       },
     },
     scales: {
-      count: { position: "left", stacked: false, ...countScale, ticks: { color: "#a8b3c7" }, grid: { color: "rgba(148,163,184,.16)" } },
+      count: { position: "left", stacked: false, ...countScale, ticks: { color: tickColor() }, grid: { color: "rgba(148,163,184,.16)" } },
       stackCount: { position: "left", display: false, stacked: true, ...countScale, grid: { display: false } },
       total: { position: "right", display: metrics.includes("totalCount"), ...totalScale, ticks: { color: "#5b8cff" }, grid: { drawOnChartArea: false } },
-      pct: { position: "right", min: 0, max: PERCENT_AXIS_MAX, ticks: { color: "#a8b3c7", callback: (value) => value + "%" }, grid: { drawOnChartArea: false } },
-      x: { stacked: false, ticks: { color: "#a8b3c7" }, grid: { color: "rgba(148,163,184,.12)" } },
+      pct: { position: "right", min: 0, max: PERCENT_AXIS_MAX, ticks: { color: tickColor(), callback: (value) => value + "%" }, grid: { drawOnChartArea: false } },
+      x: { stacked: false, ticks: { color: tickColor() }, grid: { color: "rgba(148,163,184,.12)" } },
     },
   });
   bindTrendNoteHover(trendChart, chartTooltipMap);
@@ -2539,8 +2630,8 @@ function renderInspectionHourly(hourly) {
     ],
   }, {
     scales: {
-      x: { ticks: { color: "#a8b3c7", maxTicksLimit: 8 }, grid: { color: "rgba(148,163,184,.12)" } },
-      y: { beginAtZero: true, ticks: { color: "#a8b3c7", precision: 0 }, grid: { color: "rgba(148,163,184,.16)" } },
+      x: { ticks: { color: tickColor(), maxTicksLimit: 8 }, grid: { color: "rgba(148,163,184,.12)" } },
+      y: { beginAtZero: true, ticks: { color: tickColor(), precision: 0 }, grid: { color: "rgba(148,163,184,.16)" } },
     },
   });
 }
@@ -2628,8 +2719,8 @@ function renderInspectionTorque(point) {
   }, {
     plugins: { legend: { display: false } },
     scales: {
-      x: { ticks: { color: "#a8b3c7", maxTicksLimit: 6 }, grid: { color: "rgba(148,163,184,.12)" } },
-      y: { beginAtZero: true, ticks: { color: "#a8b3c7" }, grid: { color: "rgba(148,163,184,.16)" } },
+      x: { ticks: { color: tickColor(), maxTicksLimit: 6 }, grid: { color: "rgba(148,163,184,.12)" } },
+      y: { beginAtZero: true, ticks: { color: tickColor() }, grid: { color: "rgba(148,163,184,.16)" } },
     },
   });
 }
