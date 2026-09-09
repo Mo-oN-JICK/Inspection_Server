@@ -412,7 +412,7 @@ function renderProcessTree() {
         .map((process) => `<button type="button" class="process-leaf ${selectedProcess === process.processName && selectedLine === process.line && selectedProduct === (process.product || process.type) ? "active" : ""}" data-product="${esc(process.product || process.type)}" data-line="${esc(process.line)}" data-process="${esc(process.processName)}"><span>${esc(process.processName)}</span>${warningBadge(warningCounts.process.get(process.id) || 0, "process")}</button>`)
         .join("");
       const lineKey = `${product}||${line}`;
-      return `<details class="tree-line" data-product="${esc(product)}" data-line="${esc(line)}" ${selectedLine === line || selectedProduct === product || openLines.has(lineKey) ? "open" : ""}><summary><span class="tree-toggle" aria-hidden="true"></span><button type="button" class="${selectedLine === line && selectedProduct === product && !selectedProcess ? "active" : ""}" data-product="${esc(product)}" data-line="${esc(line)}"><span>${esc(line)}</span>${warningBadge(warningCounts.line.get(lineKey) || 0)}</button></summary><div class="tree-children">${processHtml}</div></details>`;
+      return `<details class="tree-line" data-product="${esc(product)}" data-line="${esc(line)}" ${selectedLine === line || openLines.has(lineKey) ? "open" : ""}><summary><span class="tree-toggle" aria-hidden="true"></span><button type="button" class="${selectedLine === line && selectedProduct === product && !selectedProcess ? "active" : ""}" data-product="${esc(product)}" data-line="${esc(line)}"><span>${esc(line)}</span>${warningBadge(warningCounts.line.get(lineKey) || 0)}</button></summary><div class="tree-children">${processHtml}</div></details>`;
     }).join("");
     return `<details class="tree-product" data-product="${esc(product)}" ${selectedProduct === product || openProducts.has(product) ? "open" : ""}><summary><span class="tree-toggle" aria-hidden="true"></span><button type="button" class="${selectedProduct === product && !selectedLine && !selectedProcess ? "active" : ""}" data-product="${esc(product)}"><span>${esc(product)}</span>${warningBadge(warningCounts.product.get(product) || 0)}</button></summary><div class="tree-children">${lineHtml}</div></details>`;
   }).join("");
@@ -576,12 +576,17 @@ function bind() {
     applyFiltersImmediately();
   };
   $("#typeOptions").onclick = (event) => {
-    if (!event.target.closest("[data-clear-types]")) return;
-    $$('input[name="typeFilter"]').forEach((input) => { input.checked = false; });
-    renderTypeOptions();
+    const button = event.target.closest("button[data-family]");
+    if (!button) return;
+    if (button.dataset.family) setTypeFamily(button.dataset.family);
+    else {
+      $$('input[name="typeFilter"]').forEach((input) => { input.checked = false; });
+      renderTypeOptions();
+    }
     linkedFilters();
     updateFilterCounts();
     applyFiltersImmediately();
+    $(".type-filter-menu").open = false;
   };
   $("#typeOptions").onchange = () => {
     renderTypeOptions();
@@ -607,6 +612,11 @@ function bind() {
         positionFilterMenu(details);
       }
     });
+  });
+  document.addEventListener("click", (event) => {
+    // 팝업 바깥을 누르면 닫는다. 다시 그려져 사라진 요소는 바깥으로 치지 않는다.
+    if (!document.contains(event.target)) return;
+    $$(".filter-menu[open]").forEach((menu) => { if (!menu.contains(event.target)) menu.open = false; });
   });
   window.addEventListener("resize", () => {
     const open = $(".filter-menu[open]");
@@ -680,7 +690,7 @@ function showView(view, title) {
 function restoreView() {
   const view = sessionStorage.getItem("activeView") || "main";
   const button = $(`[data-view="${view}"]`);
-  if (button) showView(view, button.textContent);
+  showView(view, button ? button.textContent : "종합 대시보드");
 }
 
 function quickRange(value) {
@@ -731,7 +741,8 @@ function updateFilterCounts() {
   const shortLabels = { product: "Product", type: "Type", line: "Line", process: "Process" };
   ["product", "type", "line", "process"].forEach((name) => {
     const count = checkedValues(name).length;
-    $(`#${name}Count`).textContent = name === "type" ? (count ? checkedValues("type").join(", ") : "All") : count ? `${shortLabels[name]} ${count}` : `${shortLabels[name]} 전체`;
+    const families = [...new Set(checkedValues("type").map((type) => processFamily({ type })))];
+    $(`#${name}Count`).textContent = name === "type" ? (families.length ? families.join(", ") : "All") : count ? `${shortLabels[name]} ${count}` : `${shortLabels[name]} 전체`;
   });
 }
 
@@ -1183,7 +1194,7 @@ function renderProcessModels(models) {
   const types = Object.keys(totals).sort((a, b) => totals[b] - totals[a]);
   if (!rows.length) return (box.innerHTML = `<div class="empty">데이터 없음</div>`);
   const peak = Math.max(1, ...rows.flatMap((row) => (row.ngTypes || []).map((type) => type.count)));
-  const head = `<tr><th>Model</th><th class="num">검사</th><th class="num">NG</th>${types.map((name) => `<th class="num ng-col" title="${esc(name)}">${esc(name.replace(/^NG_/, ""))}</th>`).join("")}</tr>`;
+  const head = `<tr><th>Model</th><th class="num">검사</th><th class="num">NG</th>${types.map((name) => `<th class="num ng-col" data-tip="${esc(name)}">${esc(name.replace(/^NG_/, ""))}</th>`).join("")}</tr>`;
   const body = rows
     .map((row) => {
       const map = Object.fromEntries((row.ngTypes || []).map((type) => [type.name, type.count]));
@@ -1210,7 +1221,7 @@ async function renderProcessSidePanels() {
   const data = await api("/api/process-panels?" + query);
   $("#equipmentStatus").innerHTML = data.equipment
     .map((item) => {
-      return `<li${item.detail ? ` title="${esc(item.detail)}"` : ""}><span class="status-dot ${esc(item.level)}"></span><span>${esc(item.name)}</span></li>`;
+      return `<li${item.detail ? ` data-tip="${esc(item.detail)}"` : ""}><span class="status-dot ${esc(item.level)}"></span><span>${esc(item.name)}</span></li>`;
     })
     .join("") || `<li class="muted">설비 정보 없음</li>`;
   renderProcessModels(data.models);
@@ -1250,7 +1261,15 @@ function ngTypeScopeLabel() {
 function renderTypeOptions() {
   const selected = new Set(checkedValues("type"));
   const types = uniqueValues(state.options.types || state.options.processes.map((process) => process.type));
-  $("#typeOptions").innerHTML = `<strong class="type-options-title">Type Check Box</strong><button type="button" class="type-toggle ${selected.size ? "" : "active"}" data-clear-types aria-pressed="${!selected.size}">전체</button>${types.map((type) => `<label class="type-toggle ${selected.has(type) ? "active" : ""}"><input type="checkbox" name="typeFilter" value="${esc(type)}" ${selected.has(type) ? "checked" : ""}>${esc(type)}</label>`).join("")}`;
+  const families = new Set([...selected].map((type) => processFamily({ type })));
+  // 선택지는 전체/FAS/ORBIT 셋뿐. 실제 Type 값은 숨긴 체크박스로 들고 있어 필터 쿼리는 그대로 쓴다.
+  const buttons = ["", "FAS", "ORBIT"].map((family) => {
+    const has = !family || types.some((type) => processFamily({ type }) === family);
+    const active = family ? families.has(family) : !selected.size;
+    return `<button type="button" class="type-toggle ${active ? "active" : ""}" data-family="${family}" aria-pressed="${active}"${has ? "" : " disabled"}>${family || "전체"}</button>`;
+  }).join("");
+  const hidden = types.map((type) => `<input type="checkbox" name="typeFilter" value="${esc(type)}" ${selected.has(type) ? "checked" : ""} hidden>`).join("");
+  $("#typeOptions").innerHTML = `<strong class="type-options-title">Type</strong>${buttons}${hidden}`;
 }
 
 function selectedHierarchyLabel() {

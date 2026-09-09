@@ -81,3 +81,11 @@ body.main-view .type-filter-menu summary{gap:7px;min-width:92px}body.main-view .
 .main-platform-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .main-platform-go{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.28);color:#f3f7fc;font-weight:700;padding:14px 10px}
 .main-platform-go:hover:not(:disabled){background:rgba(255,255,255,.2)}
+
+/* 호버 팝업: 브라우저 기본 title 대신 테마 색을 쓰는 툴팁 */
+[data-tip]{position:relative}
+[data-tip]:hover::after{content:attr(data-tip);position:absolute;left:0;bottom:calc(100% + 8px);z-index:1400;white-space:nowrap;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:11.5px;font-weight:700;letter-spacing:-.1px;box-shadow:0 12px 26px rgba(0,0,0,.32);pointer-events:none}
+[data-tip]:hover::before{content:"";position:absolute;left:14px;bottom:calc(100% + 3px);border:5px solid transparent;border-top-color:var(--line);z-index:1400;pointer-events:none}
+/* 매트릭스 헤더는 스크롤 박스 안이라 위로 띄우면 잘린다 */
+.model-matrix th[data-tip]:hover::after{bottom:auto;top:calc(100% + 4px)}
+.model-matrix th[data-tip]:hover::before{display:none}
